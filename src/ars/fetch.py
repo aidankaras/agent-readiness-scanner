@@ -1,8 +1,8 @@
 """Polite HTTP fetching (stdlib only). Respects robots.txt for our own UA, rate-limits, caches per run."""
-import time, urllib.request, urllib.error, urllib.robotparser, urllib.parse
+import json, time, urllib.request, urllib.error, urllib.robotparser, urllib.parse
 from dataclasses import dataclass
 
-UA = "agent-readiness-scanner/0.4 (+https://github.com/aidankaras/agent-readiness-scanner)"
+UA = "agent-readiness-scanner/0.5 (+https://github.com/aidankaras/agent-readiness-scanner)"
 
 
 @dataclass
@@ -22,6 +22,7 @@ class Fetcher:
         self.delay, self.timeout, self.max_bytes = delay, timeout, max_bytes
         self._last = 0.0
         self._cache = {}
+        self._posts = {}
         self._robots = {}
 
     def allowed(self, url):
@@ -51,29 +52,50 @@ class Fetcher:
         self._cache[url] = r
         return r
 
+    def post_json(self, url, payload, headers=None):
+        """POST a JSON body: one request, cached per run, same robots.txt and rate-limit rules as GET."""
+        body = json.dumps(payload, separators=(",", ":"))
+        key = (url, body)
+        if key in self._posts:
+            return self._posts[key]
+        if not self.allowed(url):
+            r = Resp(url, -2, text="blocked by robots.txt for scanner UA")
+        else:
+            h = {"Content-Type": "application/json"}
+            h.update(headers or {})
+            r = self._send(url, body.encode("utf-8"), h)
+        self._posts[key] = r
+        return r
+
     def _raw(self, url):
         if url in self._cache:
             return self._cache[url]
+        r = self._send(url)
+        self._cache[url] = r
+        return r
+
+    def _send(self, url, data=None, headers=None):
         wait = self.delay - (time.monotonic() - self._last)
         if wait > 0:
             time.sleep(wait)
         self._last = time.monotonic()
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+        h = {"User-Agent": UA, "Accept": "*/*"}
+        h.update(headers or {})
+        req = urllib.request.Request(url, data=data, headers=h, method="GET" if data is None else "POST")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as f:
                 body = f.read(self.max_bytes)
-                r = Resp(f.geturl(), f.status, f.headers.get("Content-Type", ""), body.decode("utf-8", "replace"))
+                return Resp(f.geturl(), f.status, f.headers.get("Content-Type", ""), body.decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
             body = e.read(200_000).decode("utf-8", "replace") if e.fp else ""
-            r = Resp(url, e.code, e.headers.get("Content-Type", "") if e.headers else "", body)
+            return Resp(url, e.code, e.headers.get("Content-Type", "") if e.headers else "", body)
         except Exception as e:  # network error, timeout, TLS
-            r = Resp(url, -1, text=f"{type(e).__name__}: {e}")
-        self._cache[url] = r
-        return r
+            return Resp(url, -1, text=f"{type(e).__name__}: {e}")
 
 
 class FixtureFetcher:
-    """Serves files from a fixture dir: path '/a/b.json' -> dir/'a__b.json'. Missing -> 404."""
+    """Serves files from a fixture dir: path '/a/b.json' -> dir/'a__b.json'. Missing -> 404.
+    A POST is answered from '<key>.post' (status 200; SSE if the file starts with 'event:' or 'data:', else JSON)."""
 
     def __init__(self, base, root):
         import pathlib
@@ -82,14 +104,28 @@ class FixtureFetcher:
     def allowed(self, url):
         return True
 
-    def get(self, url):
+    @staticmethod
+    def _key(url):
         p = urllib.parse.urlsplit(url)
+        key = (p.path.strip("/") or "index").replace("/", "__")
+        if p.query:
+            key += "__" + p.query.replace("=", "-").replace("&", "_")
+        return key
+
+    def get(self, url):
         if url.startswith(self.base):
-            key = (p.path.strip("/") or "index").replace("/", "__")
-            if p.query:
-                key += "__" + p.query.replace("=", "-").replace("&", "_")
+            key = self._key(url)
             f = self.root / key
             if f.exists():
                 ct = "application/json" if key.endswith(".json") or "well-known" in key else "text/html"
                 return Resp(url, 200, ct, f.read_text())
+        return Resp(url, 404, "text/html", "not found")
+
+    def post_json(self, url, payload, headers=None):
+        if url.startswith(self.base):
+            f = self.root / (self._key(url) + ".post")
+            if f.exists():
+                text = f.read_text()
+                ct = "text/event-stream" if text.lstrip().startswith(("event:", "data:")) else "application/json"
+                return Resp(url, 200, ct, text)
         return Resp(url, 404, "text/html", "not found")

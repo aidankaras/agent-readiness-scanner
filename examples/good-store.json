@@ -17,7 +17,7 @@
       "status": "pass",
       "evidence": [
         "sitemap.xml: 1 product URLs",
-        "UCP endpoint https://good.test/api/ucp/mcp declared; GET probe HTTP 200 (answers; protocol not exercised)"
+        "UCP MCP endpoint https://good.test/api/ucp/mcp: found; POST initialize: HTTP 200, JSON-RPC result"
       ],
       "fix": ""
     },
@@ -75,5 +75,5 @@
     }
   ],
   "scanned_at": "2026-10-27T00:00:00Z",
-  "version": "0.4.0"
+  "version": "0.5.0"
 }

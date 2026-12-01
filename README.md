@@ -33,12 +33,12 @@ Report for the bundled test store (`tests/fixtures/good`), abridged. Full report
 
 ```text
 # Agent-readiness report: https://good.test
-**Score: 100.0/100** (scanner v0.4.0, 2026-10-27T00:00:00Z; weights are provisional)
+**Score: 100.0/100** (scanner v0.5.0, 2026-10-27T00:00:00Z; weights are provisional)
 ## PASS Page data quality (JSON-LD, crawler fallback) (weight 15)
 - https://good.test/products/wool-runner: Product JSON-LD, missing none
 ## PASS Catalog / endpoint access (weight 10)
 - sitemap.xml: 1 product URLs
-- UCP endpoint https://good.test/api/ucp/mcp declared; GET probe HTTP 200 (answers; protocol not exercised)
+- UCP MCP endpoint https://good.test/api/ucp/mcp: found; POST initialize: HTTP 200, JSON-RPC result
 ## PASS Content completeness (weight 30)
 - https://good.test/products/wool-runner: missing none
 ## PASS Policy clarity (weight 20)
@@ -90,13 +90,13 @@ Weights are provisional; see [docs/SPEC.md](docs/SPEC.md).
 
 ## Tests
 
-`pytest` runs offline against fixture stores in `tests/fixtures` (good, bad, Shopify, bot-wall, training-bot-block) and small stores built inside the tests. It covers scoring weights, determinism, report output, the pass, partial and fail result of each scored check, the Shopify, WooCommerce and home-page-link product discovery paths, and the HTTP client's robots.txt, error, cache and rate-limit handling (with the network faked). Nothing hits the network. The Shopify fixture follows the fields the scanner reads; it has not been compared with a live store's JSON.
+`pytest` runs offline against fixture stores in `tests/fixtures` (good, bad, Shopify, bot-wall, training-bot-block) and small stores built inside the tests. It covers scoring weights, determinism, report output, the pass, partial and fail result of each scored check, the Shopify, WooCommerce and home-page-link product discovery paths, the UCP endpoint probe's found / not found / inconclusive outcomes, and the HTTP client's robots.txt, error, cache, rate-limit and POST handling (with the network faked). Nothing hits the network. The Shopify fixture follows the fields the scanner reads; it has not been compared with a live store's JSON.
 
 ## How it crawls
 
-- Identifies itself (`agent-readiness-scanner/0.4`) and obeys robots.txt for its own user agent.
+- Identifies itself (`agent-readiness-scanner/0.5`) and obeys robots.txt for its own user agent.
 - One request per second, at most 3 product pages per store, no login-gated pages, no checkout actions.
-- The UCP endpoint is only probed with a GET; the protocol itself is not exercised.
+- The declared UCP MCP endpoint gets one POST with an MCP `initialize` request (the opening handshake, no tool calls), and one GET only if the POST shows no JSON-RPC server. The result is "found", "not found" (404/405/410 on both) or "inconclusive" (anything else; no credit, labeled in the report). Details in [CHANGELOG.md](CHANGELOG.md).
 
 ## Limits
 
@@ -104,7 +104,7 @@ Weights are provisional; see [docs/SPEC.md](docs/SPEC.md).
 - Alt text off Shopify is read from `<img>` tags in the page HTML. Images added by JavaScript after load are not seen, so their alt text counts as missing.
 - On Shopify, availability comes from JSON-LD, with a fallback to an `available` field on product-JSON variants. Whether `/products/<handle>.json` includes that field has not been checked against a live store.
 - robots.txt is checked for the requested URL, not again after a redirect. Python's `robotparser` ignores `*` and `$` wildcards in paths, so wildcard rules can be missed (in check 5 too). Response bodies are cut at 3 MB, which can make a very large JSON response look invalid.
-- A declared UCP endpoint that answers the GET probe with 404 is rated "path not found". An MCP endpoint that only routes POST can answer a GET that way, so this can be a false negative; in the November re-run every Shopify store's endpoint did.
+- The endpoint probe shows that a JSON-RPC server answers at the declared MCP endpoint, not that its catalog or checkout tools work. An "inconclusive" endpoint (server error, timeout, auth wall, robots.txt block) earns no credit, so a store whose endpoint is briefly down scores lower than it would on a good day. v0.4.0 used a GET-only probe and rated a 404 as "path not found", which was a false negative for every Shopify store in the November re-run (fixed in v0.5.0).
 - A single scan is a snapshot.
 - The store study's store list and raw data are not included in this repo; both findings docs report aggregates only and can't be reproduced from here. The October study used v0.3.0 (see its correction note); the November re-run used v0.4.0.
 - Weights are hand-set, not fitted.
@@ -114,7 +114,7 @@ Weights are provisional; see [docs/SPEC.md](docs/SPEC.md).
 
 - Publish the study's store list and per-store results so the findings are reproducible.
 - Fit weights against an outcome measure once any public data on agent behavior exists.
-- Exercise the UCP protocol (not just GET the profile) behind an explicit flag.
+- Exercise the UCP protocol beyond the `initialize` handshake (catalog tools) behind an explicit flag.
 - Better policy-page discovery; fewer false "not found".
 
 MIT licensed.
