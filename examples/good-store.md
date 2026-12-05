@@ -1,13 +1,13 @@
 # Agent-readiness report: https://good.test
 
-**Score: 100.0/100** (scanner v0.4.0, 2026-10-27T00:00:00Z; weights are provisional)
+**Score: 100.0/100** (scanner v0.5.0, 2026-10-27T00:00:00Z; weights are provisional)
 
 ## PASS Page data quality (JSON-LD, crawler fallback) (weight 15)
 - https://good.test/products/wool-runner: Product JSON-LD, missing none
 
 ## PASS Catalog / endpoint access (weight 10)
 - sitemap.xml: 1 product URLs
-- UCP endpoint https://good.test/api/ucp/mcp declared; GET probe HTTP 200 (answers; protocol not exercised)
+- UCP MCP endpoint https://good.test/api/ucp/mcp: found; POST initialize: HTTP 200, JSON-RPC result
 
 ## PASS Content completeness (weight 30)
 - https://good.test/products/wool-runner: missing none

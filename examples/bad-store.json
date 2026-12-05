@@ -19,7 +19,7 @@
         "sitemap.xml: 1 product URLs",
         "no UCP endpoint declared"
       ],
-      "fix": "Publish product URLs in sitemap.xml and expose a reachable UCP endpoint (Shopify does this automatically for eligible stores)."
+      "fix": "Publish product URLs in sitemap.xml and expose a UCP MCP endpoint that answers JSON-RPC over POST (Shopify does this automatically for eligible stores)."
     },
     {
       "id": "c3",
@@ -74,5 +74,5 @@
     }
   ],
   "scanned_at": "2026-10-27T00:00:00Z",
-  "version": "0.4.0"
+  "version": "0.5.0"
 }

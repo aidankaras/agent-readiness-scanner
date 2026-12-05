@@ -206,42 +206,138 @@ def test_c4_partial_policy_without_window(tmp_path):
 
 # --- c2 catalog / endpoint access ---
 
-class StatusFetcher(FixtureFetcher):
-    """FixtureFetcher that answers chosen paths with a fixed status code."""
+class EndpointFetcher(FixtureFetcher):
+    """The good fixture store, with the declared MCP endpoint answering GET and POST with chosen
+    (status, content type, body) responses. Records the POSTs it receives."""
+    EP = "https://good.test/api/ucp/mcp"
 
-    def __init__(self, base, root, statuses):
-        super().__init__(base, root)
-        self.statuses = statuses
+    def __init__(self, post, get, root=FX / "good"):
+        super().__init__("https://good.test", root)
+        self.post, self.get_ep, self.posts, self.gets = post, get, [], 0
 
     def get(self, url):
         from ars.fetch import Resp
-        import urllib.parse
-        path = urllib.parse.urlsplit(url).path
-        if path in self.statuses:
-            return Resp(url, self.statuses[path], "text/html", "")
+        if url == self.EP:
+            self.gets += 1
+            return Resp(url, *self.get_ep)
         return super().get(url)
 
-
-def c2_with_endpoint_status(code):
-    f = StatusFetcher("https://good.test", FX / "good", {"/api/ucp/mcp": code})
-    return check(scan("https://good.test", f, now="2026-01-01T00:00:00Z"), "c2")
-
-
-def test_c2_declared_endpoint_404_is_not_reachable():
-    for code in (404, 410):
-        c = c2_with_endpoint_status(code)
-        assert c["status"] == "partial", c  # sitemap only
-        assert "path not found" in c["evidence"][1]
+    def post_json(self, url, payload, headers=None):
+        from ars.fetch import Resp
+        self.posts.append((url, payload, headers))
+        return Resp(url, *self.post) if url == self.EP else super().post_json(url, payload, headers)
 
 
-def test_c2_post_only_endpoint_still_answers():
-    for code in (405, 401, 403, 400):
-        assert c2_with_endpoint_status(code)["status"] == "pass", code
+HTML404 = (404, "text/html; charset=utf-8", "<!doctype html><html><title>Page not found</title></html>")
+INIT_OK = (200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-11-25", "capabilities": {}, "serverInfo": {"name": "s", "version": "1"}}}))
 
 
-def test_c2_endpoint_down():
-    c = c2_with_endpoint_status(503)
-    assert c["status"] == "partial" and "unreachable" in c["evidence"][1]
+def c2_endpoint(post, get=HTML404):
+    f = EndpointFetcher(post, get)
+    return check(scan("https://good.test", f, now="2026-01-01T00:00:00Z"), "c2"), f
+
+
+def test_c2_probe_is_a_spec_shaped_mcp_initialize():
+    c, f = c2_endpoint(INIT_OK)
+    (url, payload, headers), = f.posts
+    assert url == EndpointFetcher.EP
+    assert payload["jsonrpc"] == "2.0" and payload["method"] == "initialize" and payload["id"] == 1
+    assert set(payload["params"]) == {"protocolVersion", "capabilities", "clientInfo"}
+    assert payload["params"]["clientInfo"]["name"] == "agent-readiness-scanner"
+    assert "application/json" in headers["Accept"] and "text/event-stream" in headers["Accept"]
+
+
+# found
+
+def test_c2_found_on_initialize_result():
+    c, f = c2_endpoint(INIT_OK)
+    assert c["status"] == "pass", c
+    assert "found; POST initialize: HTTP 200, JSON-RPC result" in c["evidence"][1]
+    assert f.gets == 0  # GET fallback only when POST shows no JSON-RPC server
+
+
+def test_c2_found_on_sse_response():
+    sse = "event: message\ndata: " + INIT_OK[2] + "\n\n"
+    c, _ = c2_endpoint((200, "text/event-stream", sse))
+    assert c["status"] == "pass", c
+
+
+def test_c2_found_on_jsonrpc_error_even_with_http_error_status():
+    # a JSON-RPC error is still a JSON-RPC server answering: e.g. a stateless (2026-07-28) server that no longer
+    # knows `initialize` (404 + -32601), or a server that wants an agent profile / auth (400/401 + error)
+    for status in (404, 400, 401, 200):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Method not found"}})
+        c, _ = c2_endpoint((status, "application/json", body))
+        assert c["status"] == "pass", (status, c)
+        assert "JSON-RPC error -32601" in c["evidence"][1]
+
+
+def test_c2_found_via_get_fallback():
+    get = (200, "application/json", '{"jsonrpc": "2.0", "error": {"code": -32600, "message": "POST required"}}')
+    c, f = c2_endpoint(HTML404, get)
+    assert c["status"] == "pass" and f.gets == 1, c
+    assert "GET: HTTP 200, JSON-RPC error -32600" in c["evidence"][1]
+
+
+# not found
+
+def test_c2_not_found_on_404_or_405_for_both():
+    for post in (HTML404, (405, "text/html", ""), (410, "", "")):
+        for get in (HTML404, (405, "", "")):
+            c, _ = c2_endpoint(post, get)
+            assert c["status"] == "partial", (post, get, c)  # sitemap only
+            assert ": not found;" in c["evidence"][1]
+
+
+# inconclusive
+
+def test_c2_inconclusive_otherwise_and_not_credited():
+    cases = [((503, "text/html", "down"), HTML404),                      # server error
+             ((-1, "", "TimeoutError: timed out"), (-1, "", "")),         # no response
+             ((-2, "", "blocked by robots.txt"), (-2, "", "")),           # robots.txt forbids the probe
+             ((401, "text/html", "<html>login</html>"), HTML404),        # auth wall, no JSON-RPC body
+             ((200, "text/html", "<html>storefront</html>"), HTML404),   # 2xx but not JSON-RPC
+             (HTML404, (200, "text/html", "<html>home</html>")),          # POST 404 but GET answers 200 HTML
+             ((200, "application/json", '{"jsonrpc": "2.0", "id": 7, "result": {}}'), HTML404),  # wrong id
+             ((200, "application/json", '{"jsonrpc": "2.0", "id": 1}'), HTML404)]               # neither result nor error
+    for post, get in cases:
+        c, _ = c2_endpoint(post, get)
+        assert c["status"] == "partial", (post, get, c)  # sitemap only: inconclusive earns no endpoint credit
+        assert ": inconclusive (not credited" in c["evidence"][1], (post, get, c)
+
+
+def test_c2_rest_only_binding_is_inconclusive(tmp_path):
+    prof = {"ucp": {"version": "2026-08-25", "services": {"dev.ucp.shopping": [{"transport": "rest", "endpoint": "https://tmp.test/ucp/v1"}]},
+                    "capabilities": {"dev.ucp.shopping.checkout": [{}]}}}
+    c = check(store(tmp_path, {".well-known__ucp": json.dumps(prof)}), "c2")
+    assert c["status"] == "partial" and "no MCP binding declared (transport rest)" in c["evidence"][1], c
+
+
+def test_c2_probes_the_mcp_binding_not_the_first_binding():
+    prof = {"ucp": {"version": "2026-08-25", "services": {"dev.ucp.shopping": [
+        {"transport": "rest", "endpoint": "https://good.test/ucp/v1"}, {"transport": "mcp", "endpoint": EndpointFetcher.EP}]}}}
+    import shutil, tempfile
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d) / "good"
+        shutil.copytree(FX / "good", root)
+        (root / ".well-known__ucp").write_text(json.dumps(prof))
+        f = EndpointFetcher(INIT_OK, HTML404, root=root)
+        c = check(scan("https://good.test", f, now="2026-01-01T00:00:00Z"), "c2")
+    assert c["status"] == "pass" and [p[0] for p in f.posts] == [EndpointFetcher.EP], c
+
+
+def test_jsonrpc_response_parser():
+    from ars.checks.c2_catalog import jsonrpc_response
+    from ars.fetch import Resp
+    ok = lambda body, ct="application/json", **k: jsonrpc_response(Resp("u", 200, ct, body), **k) is not None
+    assert ok('{"jsonrpc":"2.0","id":1,"result":{}}', expect_id=1)
+    assert ok('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"x"}}', expect_id=1)
+    assert not ok('{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":1}}')     # both
+    assert not ok('{"jsonrpc":"1.0","id":1,"result":{}}')                           # wrong version
+    assert not ok('{"jsonrpc":"2.0","id":1,"error":{"code":true}}')                # code must be an integer
+    assert not ok('[{"jsonrpc":"2.0","id":1,"result":{}}]')                         # batch, not a single response
+    assert not ok("<html>not found</html>", "text/html")
+    assert ok(': keep-alive\n\nevent: message\ndata: {"jsonrpc":"2.0","id":1,\ndata: "result":{}}\n\n', "text/event-stream", expect_id=1)
 
 
 def test_c2_fail_and_sitemap_evidence(tmp_path):
@@ -378,6 +474,7 @@ class FakeHTTP:
         from email.message import Message
         url = req.full_url
         self.calls.append(url)
+        self.requests = getattr(self, "requests", []) + [req]
         status, body = self.routes.get(url, (404, "nope"))
         hdrs = Message()
         hdrs["Content-Type"] = "text/html"
@@ -430,3 +527,32 @@ def test_fetcher_rate_limit(monkeypatch):
     f.delay = 1.0
     f.get("https://s.test/a"); f.get("https://s.test/b")
     assert len(waits) >= 2 and all(0 < w <= 1.0 for w in waits)
+
+
+def test_fetcher_post_json(monkeypatch):
+    from ars.checks.c2_catalog import INIT_REQUEST, INIT_HEADERS
+    f, fake = fetcher(monkeypatch, {"https://s.test/robots.txt": (200, ""),
+                                    "https://s.test/mcp": (200, '{"jsonrpc":"2.0","id":1,"result":{}}')})
+    r = f.post_json("https://s.test/mcp", INIT_REQUEST, INIT_HEADERS)
+    assert r.status == 200 and '"result"' in r.text
+    req = fake.requests[-1]
+    assert req.get_method() == "POST" and json.loads(req.data) == INIT_REQUEST
+    hdrs = {k.lower(): v for k, v in req.header_items()}
+    assert hdrs["content-type"] == "application/json" and hdrs["accept"] == "application/json, text/event-stream"
+    assert hdrs["user-agent"].startswith("agent-readiness-scanner/0.5")
+    f.post_json("https://s.test/mcp", INIT_REQUEST, INIT_HEADERS)
+    assert fake.calls.count("https://s.test/mcp") == 1  # cached per run: one request per endpoint
+
+
+def test_fetcher_post_obeys_robots_and_keeps_http_errors(monkeypatch):
+    f, fake = fetcher(monkeypatch, {"https://s.test/robots.txt": (200, "User-agent: *\nDisallow: /api/\n"),
+                                    "https://t.test/robots.txt": (404, ""), "https://t.test/mcp": (405, "")})
+    assert f.post_json("https://s.test/api/ucp/mcp", {"x": 1}).status == -2
+    assert "https://s.test/api/ucp/mcp" not in fake.calls
+    assert f.post_json("https://t.test/mcp", {"x": 1}).status == 405
+
+
+def test_fixture_fetcher_post():
+    ff = FixtureFetcher("https://good.test", FX / "good")
+    assert ff.post_json("https://good.test/api/ucp/mcp", {}).status == 200
+    assert ff.post_json("https://good.test/nope", {}).status == 404

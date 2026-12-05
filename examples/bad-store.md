@@ -1,6 +1,6 @@
 # Agent-readiness report: https://bad.test
 
-**Score: 5.0/100** (scanner v0.4.0, 2026-10-27T00:00:00Z; weights are provisional)
+**Score: 5.0/100** (scanner v0.5.0, 2026-10-27T00:00:00Z; weights are provisional)
 
 ## FAIL Page data quality (JSON-LD, crawler fallback) (weight 15)
 - https://bad.test/products/thing: no Product JSON-LD
@@ -11,7 +11,7 @@ Fix: Add schema.org Product + Offer JSON-LD with name, image, brand, price, pric
 - sitemap.xml: 1 product URLs
 - no UCP endpoint declared
 
-Fix: Publish product URLs in sitemap.xml and expose a reachable UCP endpoint (Shopify does this automatically for eligible stores).
+Fix: Publish product URLs in sitemap.xml and expose a UCP MCP endpoint that answers JSON-RPC over POST (Shopify does this automatically for eligible stores).
 
 ## FAIL Content completeness (weight 30)
 - https://bad.test/products/thing: missing ['title 1-150 chars', 'description >=150 chars', 'image', 'image alt text', 'brand', 'price', 'availability', 'GTIN or MPN']
